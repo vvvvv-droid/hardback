@@ -1,11 +1,81 @@
 from pathlib import Path
-from typing import List
 
 from attr import Factory, dataclass
 from PIL import Image, ImageDraw, ImageFont
 
-# TODO: this only works for MacOS
 DEFAULT_FONT = "/Library/Fonts/Arial.ttf"
+DEFAULT_FONT_SIZE = 100
+MIN_FONT_SIZE = 12
+_FALLBACK_FONTS = (
+    DEFAULT_FONT,
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+)
+
+
+def _load_default_font(size):
+    for candidate in _FALLBACK_FONTS:
+        try:
+            return ImageFont.truetype(candidate, size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _text_width(font, text):
+    if not text:
+        return 0
+    left, _, right, _ = font.getbbox(text)
+    return right - left
+
+
+def _break_word(word, font, max_width):
+    parts = []
+    current = ""
+    for ch in word:
+        candidate = current + ch
+        if current and _text_width(font, candidate) > max_width:
+            cut = max(current.rfind(sep) for sep in ("_", "-", "/", "."))
+            if cut > 0 and _text_width(font, current[cut + 1 :] + ch) <= max_width:
+                parts.append(current[: cut + 1])
+                current = current[cut + 1 :] + ch
+            else:
+                parts.append(current)
+                current = ch
+        else:
+            current = candidate
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _wrap_text(text, font, max_width):
+    lines = []
+    for paragraph in text.splitlines() or [""]:
+        words = paragraph.split()
+        if not words:
+            lines.append("")
+            continue
+        current = ""
+        for word in words:
+            candidate = f"{current} {word}" if current else word
+            if _text_width(font, candidate) <= max_width:
+                current = candidate
+            else:
+                if current:
+                    lines.append(current)
+                    current = ""
+                if _text_width(font, word) <= max_width:
+                    current = word
+                else:
+                    pieces = _break_word(word, font, max_width)
+                    lines.extend(pieces[:-1])
+                    current = pieces[-1]
+        if current:
+            lines.append(current)
+    return lines
 
 
 @dataclass
@@ -14,59 +84,133 @@ class Font:
     size: int = 0
 
     def create(self):
-        name = self.name or DEFAULT_FONT
-        suffix = Path(name).suffix
-        if suffix == ".ttf":
-            if not self.size:
+        if not self.name:
+            if self.size <= 0:
                 raise ValueError("Size must be set for Truetype fonts")
-            return ImageFont.truetype(name, self.size)
+            return _load_default_font(self.size)
+
+        suffix = Path(self.name).suffix.lower()
+        if suffix in (".ttf", ".otf", ".ttc"):
+            if self.size <= 0:
+                raise ValueError("Size must be set for Truetype fonts")
+            return ImageFont.truetype(self.name, self.size)
 
         if suffix == ".pil":
             if self.size:
                 raise ValueError("Size cannot be set for Bitmap fonts")
-            return ImageFont.load(name)
+            return ImageFont.load(self.name)
 
-        raise ValueError(f"Do not understand font {name}")
+        raise ValueError(f"Do not understand font {self.name}")
 
 
 @dataclass
 class Cover:
     title: str = ""
     image: str = ""
-    font: Font = Factory(Font)
+    font: Font = Factory(lambda: Font(size=DEFAULT_FONT_SIZE))
     margin: list[int] = Factory(lambda: [75, 50])
     size: list[int] = Factory(lambda: [1600, 2560])
+
+    def _layout_title(self, max_width, max_height):
+        font = self.font.create()
+        if self.title.splitlines() == [self.title]:
+            left, _, right, bottom = font.getbbox(self.title)
+            width = right - left
+            if width <= max_width and bottom <= max_height:
+                x = (self.size[0] - width) // 2
+                if (
+                    x + left >= self.margin[0]
+                    and x + right <= self.size[0] - self.margin[0]
+                ):
+                    return font, [(self.title, x, 0)], bottom
+
+        def measure(active_font):
+            lines = _wrap_text(self.title, active_font, max_width)
+            _, ref_top, _, ref_bottom = active_font.getbbox("Ag")
+            base_height = max(1, ref_bottom - ref_top)
+            line_step = base_height + max(2, round(base_height * 0.25))
+            raw = []
+            min_y = None
+            max_y = 0
+            widest = 0
+            for idx, line in enumerate(lines):
+                baseline_y = idx * line_step
+                if not line:
+                    max_y = max(max_y, baseline_y + base_height)
+                    continue
+                left, top, right, bottom = active_font.getbbox(line)
+                width = right - left
+                widest = max(widest, width)
+                x = (self.size[0] - width) // 2 - left
+                raw.append((line, x, baseline_y))
+                line_top = baseline_y + top
+                line_bottom = baseline_y + bottom
+                min_y = line_top if min_y is None else min(min_y, line_top)
+                max_y = max(max_y, line_bottom)
+            offset_y = -(min_y or 0)
+            placed = [(line, x, baseline_y + offset_y) for line, x, baseline_y in raw]
+            return placed, max(1, max_y + offset_y), widest
+
+        placed, total_height, widest = measure(font)
+        size = self.font.size
+        while (
+            total_height > max_height or widest > max_width
+        ) and size > MIN_FONT_SIZE:
+            next_size = max(MIN_FONT_SIZE, int(size * 0.85))
+            if next_size == size:
+                next_size = size - 1
+            size = next_size
+            font = Font(name=self.font.name, size=size).create()
+            placed, total_height, widest = measure(font)
+
+        return font, placed, total_height
 
     def render(self):
         image = Image.new("RGB", self.size, "white")
         draw = ImageDraw.Draw(image)
         items = []
+        max_width = max(1, self.size[0] - 2 * self.margin[0])
+        title_height = 0
 
         if self.title:
-            font = self.font.create()
-            left, _, right, bottom = font.getbbox(self.title)
-            x = (self.size[0] - (right - left)) // 2
+            avail_height = self.size[1] - (3 if self.image else 2) * self.margin[1]
+            max_title_height = max(
+                1,
+                min(int(self.size[1] * 0.4), avail_height)
+                if self.image
+                else avail_height,
+            )
+            font, placed_lines, title_height = self._layout_title(
+                max_width, max_title_height
+            )
 
-            def run(y):
-                draw.text((x, y), text=self.title, font=font, fill="black")
+            def run_title(y):
+                for line, x, dy in placed_lines:
+                    draw.text((x, y + dy), text=line, font=font, fill="black")
 
-            items.append((run, bottom))
+            items.append((run_title, title_height))
 
         if self.image:
+            gap_count = 3 if self.title else 2
+            max_image_height = max(
+                1, self.size[1] - title_height - gap_count * self.margin[1]
+            )
             with Image.open(self.image) as source:
-                ratio = (self.size[0] - 2 * self.margin[0]) / source.width
-                new_size = [round(ratio * i) for i in source.size]
+                ratio = min(max_width / source.width, max_image_height / source.height)
+                new_size = [max(1, round(ratio * i)) for i in source.size]
                 # Expand palette transparency before resampling the image.
                 cimage = source.convert("RGBA").resize(new_size, Image.BOX)
 
-            def run(y):
-                image.paste(cimage, (self.margin[0], y), mask=cimage)
+            img_x = (self.size[0] - new_size[0]) // 2
 
-            items.append((run, new_size[1]))
+            def run_image(y):
+                image.paste(cimage, (img_x, y), mask=cimage)
+
+            items.append((run_image, new_size[1]))
 
         if items:
-            remains = self.size[1] - sum(height for run, height in items)
-            spacing = int(remains / (len(items) + 1))
+            remains = self.size[1] - sum(height for _, height in items)
+            spacing = max(0, int(remains / (len(items) + 1)))
             y = spacing
             for run, height in items:
                 run(y)

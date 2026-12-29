@@ -1,7 +1,10 @@
+import io
+import re
 from pathlib import Path
-from typing import List
 
 from attr import Factory, dataclass
+
+from .cover import Cover
 
 
 @dataclass(slots=True)
@@ -20,15 +23,19 @@ class Book:
         for a in self.authors:
             ebook.add_author(a)
 
-        if self.cover:
-            with open(self.cover, "rb") as fp:
-                filename = "cover_" + Path(self.cover).name
-                ebook.set_cover(filename, fp.read())
+        if self.cover or self.title:
+            image_path = str(self.cover) if self.cover else ""
+            rendered = Cover(title=self.title, image=image_path).render()
+            buffer = io.BytesIO()
+            rendered.save(buffer, format="PNG")
+            raw_stem = Path(image_path).stem if image_path else "book"
+            stem = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_stem).strip(".") or "book"
+            ebook.set_cover(f"cover_{stem}.png", buffer.getvalue())
 
     def fill(self, sources):
         if not self.cover:
-            p = [i for i in sources if Path(i).suffix in SUFFIXES]
-            self.cover = p and p[0]
+            p = [str(i) for i in sources if Path(i).suffix.lower() in SUFFIXES]
+            self.cover = p[0] if p else ""
 
         head = Path(sources[0])
         if not self.title:
