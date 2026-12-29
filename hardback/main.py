@@ -1,3 +1,4 @@
+import json
 import pathlib
 
 import yaml
@@ -5,26 +6,41 @@ import yaml
 from .book import cursor, hardback, sections
 from .data import dataclass, serialize
 
-_DATA_SUFFIXES = ".json", ".yml"
+_DATA_SUFFIXES = ".json", ".yml", ".yaml"
 NEW_CHAPTERS = False
+
+
+def _load_spec(path):
+    with open(path, encoding="utf-8") as fp:
+        data = json.load(fp) if path.suffix.lower() == ".json" else yaml.safe_load(fp)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Spec file {path} must contain a mapping")
+    return data
 
 
 def main(files):
     desc = dataclass.Hardback()
+    cli_sources = []
     for f in files:
-        if pathlib.Path(f).suffix in _DATA_SUFFIXES:
-            serialize.unserialize(f, desc)
+        path = pathlib.Path(f)
+        if path.suffix.lower() in _DATA_SUFFIXES:
+            serialize.unserialize(_load_spec(path), desc)
         else:
-            desc.sources.append(f)
+            cli_sources.append(str(f))
+    desc.sources.extend(cli_sources)
 
     hb = hardback.Hardback(desc)
 
-    print(yaml.dump(serialize.serialize(hb.desc)))
+    print(yaml.safe_dump(serialize.serialize(hb.desc)))
 
     for hc in cursor.HardbackCursor(hb):
-        hb.book.toc.extend((sections.metadata(hc), sections.qr(hc)))
+        meta_page = sections.metadata(hc)
+        qr_page = sections.qr(hc)
+        hb.add_items(meta_page, qr_page)
+        hb.book.toc.append(sections.toc_entry(hc, meta_page, qr_page))
 
-    hb.add_items(*hb.book.toc)
     hb.write()
 
 
