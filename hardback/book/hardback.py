@@ -46,7 +46,7 @@ class Hardback:
 
         self.book = epub.EpubBook()
 
-        desc.book.apply(self.book)
+        desc.book.apply(self.book, desc.sources)
         self.book.default_css = make_css("default")
         self.add_items(self.book.default_css)
         self.bar = ElapsedBar(max=total_blocks, enable=desc.progress_bar)
@@ -60,7 +60,10 @@ class Hardback:
         nav = epub.EpubNav()
         nav.add_item(nav_css)
         self.add_items(epub.EpubNcx(), nav, nav_css)
-        spine = ["cover"] if self.book.get_item_with_id("cover") else []
+        cover = self.book.get_item_with_id("cover")
+        if cover and self.desc.book.cover_matrix and not self.desc.book.cover:
+            cover.is_linear = True
+        spine = ["cover"] if cover else []
         spine.append("nav")
         spine.extend(_iter_toc_items(self.book.toc))
         self.book.spine = spine
