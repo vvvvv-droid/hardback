@@ -36,6 +36,10 @@ def main(files):
     print(yaml.safe_dump(serialize.serialize(hb.desc)))
 
     for hc in cursor.HardbackCursor(hb):
+        if desc.book.thumbnail_pages and (path := desc.book.thumbnail(hc.source)):
+            thumb_page = sections.thumbnail(hc, path)
+            hb.add_items(thumb_page)
+            hb.book.toc.append(thumb_page)
         meta_page = sections.metadata(hc)
         qr_page = sections.qr(hc)
         hb.add_items(meta_page, qr_page)
