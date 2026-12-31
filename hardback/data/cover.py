@@ -86,9 +86,14 @@ class Font:
     size: int = 0
 
     def create(self):
+        # No font means PIL's own font, which is available everywhere and
+        # needs no size. A named font has to exist on the machine, so a
+        # title renders on every platform, not only on macOS.
         if not self.name:
-            if self.size <= 0:
-                raise ValueError("Size must be set for Truetype fonts")
+            if self.size < 0:
+                raise ValueError("Size cannot be negative")
+            if not self.size:
+                return ImageFont.load_default()
             return _load_default_font(self.size)
 
         suffix = Path(self.name).suffix.lower()
