@@ -278,31 +278,10 @@ class Cover:
                 ratio = min(max_width / source.width, max_image_height / source.height)
                 new_size = [max(1, round(ratio * i)) for i in source.size]
                 # Expand palette transparency before resampling the image.
-                items.append(source.convert("RGBA").resize(new_size, Image.BOX))
-
-        # Extra title lines must not push the artwork off the bottom.
-        total = sum(item.height for item in items)
-        if self.title:
-            available = self.size[1] - (len(items) + 1) * self.margin[1]
-            if available <= 0:
-                available = self.size[1]
-            scale = min(1, available / total, width / items[0].width)
-            if scale < 1:
-                for item in items:
-                    size = tuple(max(1, int(n * scale)) for n in item.size)
-                    item.thumbnail(size, Image.Resampling.LANCZOS)
-                total = sum(item.height for item in items)
-
-        spacing = (self.size[1] - total) // (len(items) + 1)
-        y = spacing
-        for item in items:
-            x = (self.size[0] - item.width) // 2
-            image.paste(item, (x, y), mask=item)
-            y += item.height + spacing
-
+                cimage = source.convert("RGBA").resize(new_size, Image.BOX)
             img_x = (self.size[0] - new_size[0]) // 2
 
-            def run_image(y):
+            def run_image(y, cimage=cimage, img_x=img_x):
                 image.paste(cimage, (img_x, y), mask=cimage)
 
             items.append((run_image, new_size[1]))
@@ -315,6 +294,8 @@ class Cover:
                 run(y)
                 y += height + spacing
 
+        return image
+
 
 def png_bytes(image):
     data = BytesIO()
@@ -326,12 +307,6 @@ def thumbnail_image(path):
     with Image.open(path) as source:
         # Apply the camera orientation and expand palette alpha before resizing.
         return ImageOps.exif_transpose(source).convert("RGBA")
-
-
-def png_bytes(image):
-    data = BytesIO()
-    image.save(data, format="PNG")
-    return data.getvalue()
 
 
 # See https://blog.reedsy.com/book-cover-dimensions/
